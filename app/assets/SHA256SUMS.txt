@@ -1,0 +1,4 @@
+6530b75fdaa340a8f5b0baf51bc2c1ee9c65fb7a9751c9287f44c06f246c4b22  payload/wacom/ek-w1-uid0-6.6
+1dc7f286bbde3059d7805b7e94785467998777d42ce7675b1166013f977b62a7  payload/ek-calib
+4b6022dcdafe29df24d6bb2cece1660f92d64bd9f1db4a57d62c1bb2805a9f59  payload/fam/ek-core-uid0-6.1
+5e6809b219280ce68d35d4a6c1fadb88a17db6da9d281de35059591c7beb70c2  payload/wacom/profile-6.6.json

@@ -1,0 +1,87 @@
+X100s Pro 一键临时 Root 适配版 v3
+==================================
+
+一、从 GitHub 拉到了什么（本轮新发现）
+--------------------------------------
+前几轮一直说「必须离线重编译 wacom」，那是因为用的是 YOUIMARK 的
+wacom-x100s-17.3.5.8 —— 编译期把 TIMER_SITE_LOW21=0x1a1758 等常量写死进机器码。
+
+本轮在 GitHub 找到 **Subtle-profound/ExtractKit-99491**（GPL-2.0，v9.457），
+它的 99491 主载荷 `ek-w1-uid0-6.6` 是**数据驱动**的：
+
+  --mode=real_cred --ksu --workdir <dir> --profile <105 键 JSON> --ksu-manager <pkg>
+
+exp.c 只 strcmp(uname release)，uhid/cred/input 偏移、符号地址、call site
+全部从 profile 读。上游 PayloadCatalog.kt 9.405 明确写：
+「6.1 同样走这一份二进制，profile + ko-syms 由标定按 build 生成」；
+9.408：「99491 不再按内核家族设门，只要这台机器标定过（profile 存在），
+任何内核都能在主页直接跑这条链」。
+
+也就是说：**不需要按 build 重编译载荷**，只要拿到本机镜像标定出的 105 键 profile，
+同一份 124,984 B 的二进制就能跑。这是与前六轮不同的实质进展。
+
+随 APK 打包的上游资产（SHA-256 与上游 pin 完全一致）：
+  ek-w1-uid0-6.6          124,984 B  6530b75f…422  数据驱动 99491 主载荷
+  ek-calib                424,848 B  1dc7f286…a7   只读标定 census
+  ek-core-uid0-6.1        451,152 B  4b6022dc…59   6.1 族 offsets-only 支
+  profile-6.6.json          3,162 B  5e6809b2…2c   105 键格式样例（非本机）
+  ko-syms-6.1.157…txt      7,333 B               ko-syms 格式样例（非本机）
+  ksu_stage.sh             42,183 B               KernelSU 交接脚本
+许可：GPL-2.0（见内置 GPL-2.0.txt 与 NOTICE.txt）。
+
+二、为什么「一键」现在还差一次标定
+----------------------------------
+本机 release = 6.1.172-android14-11-maybe-dirty，
+固件 = PD2324J_A_17.3.6.11.W10.V000L1 / incremental 261119162915，
+model = V2324HA / device = PD2324。
+
+上游 WacomBuiltin 内置 profile 表只有 6.1.128-g52c266270871、
+6.1.157-g19a495a97bff 等 8 个精确 build，**没有本机的 6.1.172…maybe-dirty**。
+上游自己也写：「Only put values here that came out of a real image for that
+exact release: a guessed profile writes cred / input_dev with the wrong offsets
+and panics the phone.」
+
+所以本 APK 的门禁是 fail-closed：
+  环境指纹 → Shizuku → KSU 管理器 → 本机 profile（release 逐字一致 +
+  必需键齐全 + 来源声明）→ 载荷 SHA 自检 → 部署 → 执行 → `su -c id` 验证
+任何一步不过就不推送、不执行载荷，不会写内核、不会 panic。
+
+三、完整闭环（三步）
+-------------------
+  1. 在手机上下载与本机固件逐字对应的官方 OTA 全量包（10092 MB），
+     点「导入 OTA 全量包」—— App 用 seek 只读 Zip64 中央目录与
+     payload.bin 的 CrAU/protobuf manifest，只把 boot 分区解出成几十 MB，
+     并做 ANDROID! 头 / gzip-lz4 解压 / linux_banner / IKCFG / kallsyms 解析
+  2. 把这份 boot.img 发我，或交给月虹 UHIDRoot 的「解析偏移」、
+     Help Root 的「OTA 配置提取 / 申请适配」、ExtractKit 的标定页，
+     生成 105 键 profile（键名清单可点「导出标定请求」拿到）
+  3. 点「导入标定 profile」导入 → 门禁放行 → 点「一键获取临时 root」
+
+第 3 步之后就是真一键：自动推送载荷与 profile、执行
+`--mode=real_cred --ksu --profile … --ksu-manager …`、
+读运行日志、`su -c id` 验证，全部在手机端完成，不用 PC、不用重编。
+
+四、风险与边界（务必读完）
+--------------------------
+  · 仅供自己拥有或获明确书面授权的设备研究使用
+  · 内核 UAF 竞态、堆喷射、伪造 cred 可能直接 kernel panic 或重启；
+    上游 README 明确写「没有安全失败」，首次运行请先备份
+  · 若 probe/leak 或 slide 异常，普通重启即可回到干净状态，
+    **不要同一 boot 重跑**；同一次开机只执行一次完整链
+  · 不写 boot / init_boot / vbmeta / super，不进 fastboot，不改持久分区；
+    root 只存在于本次启动的内存中，重启即失效
+  · 临时 root 不意味着安全：SELinux 短时 permissive 窗口仍是攻击面
+  · CVE 编号纪律：NVD 可核实的是 CVE-2026-99490（wacom bamboo pen UAF）；
+    社区广泛使用的 99491 在 NVD 未检索到，本工程沿用上游命名但不当已验证 CVE
+  · 载荷为第三方 GPL-2.0 二进制，SHA-256 与上游 pin 一致；
+    不要替换成网盘/群文件里的同名文件
+  · 上游 README 的另一条限制：载荷只负责拿到 uid 0 + 满能力集，
+    kernelsu.ko 是否装得进去取决于所选管理器的 ksud late-load 实现
+
+五、来源
+--------
+https://github.com/Subtle-profound/ExtractKit-99491          （GPL-2.0 主载荷与标定引擎）
+https://github.com/YOUIMARK/cve-2026-99491-vivo-x100s-temproot（17.3.5.8 静态资产，前几轮根因）
+https://github.com/YOUIMARK/cve-2026-98260-vivo-x100s-temproot（17.3.5.6 同内核串另一移植）
+https://github.com/lyu323/x100spro-pd2324j-onetap-adapted     （本轮新建仓库）
+https://github.com/lyu323/x100spro-pd2324j-kernel-calibration  （历轮工具链）

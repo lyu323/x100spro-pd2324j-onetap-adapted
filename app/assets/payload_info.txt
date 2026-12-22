@@ -1,0 +1,55 @@
+随包载荷清单（全部来自 GitHub Subtle-profound/ExtractKit-99491，GPL-2.0）
+=====================================================================
+
+文件                               大小        SHA-256
+ek-w1-uid0-6.6                  124,984 B   6530b75fdaa340a8f5b0baf51bc2c1ee9c65fb7a9751c9287f44c06f246c4b22
+ek-calib                        424,848 B   1dc7f286bbde3059d7805b7e94785467998777d42ce7675b1166013f977b62a7
+ek-core-uid0-6.1                451,152 B   4b6022dcdafe29df24d6bb2cece1660f92d64bd9f1db4a57d62c1bb2805a9f59
+profile-6.6.json                  3,162 B   5e6809b219280ce68d35d4a6c1fadb88a17db6da9d281de35059591c7beb70c2
+ko-syms-6.1.157…txt              7,333 B   （格式样例）
+ksu_stage.sh                     42,183 B   （交接脚本）
+
+上述三条 SHA 与上游 PayloadCatalog.kt / ExtractEngine.kt 里 pin 的值逐字一致。
+
+ek-w1-uid0-6.6 是什么
+--------------------
+静态 aarch64 ELF，CVE-2026-99491 wacom/uhid UAF 参考实现的 real_cred 模式：
+  · 8 字节写原语（struct input_value：u16 type / u16 code / s32 value）
+  · spray uhid 设备把 2 KB slab 槽换成预置的伪造 cred
+  · 链式写把 task_struct->cred 指过去，拿 uid=0 与满 capability
+  · 单进程内跑 finit_module + ksud install + late-load
+调用形态：
+  cd /data/local/tmp/extract-kit && exec ./ek-w1-uid0-6.6 \
+      --mode=real_cred --ksu --workdir <dir> --profile <json> --ksu-manager <pkg>
+
+上游 9.405：6.1 族也走这一份，profile + ko-syms 由标定按 build 生成。
+上游 9.408：99491 不再按内核家族设门，只要 profile 存在即可跑。
+上游 9.444：tracefs 分支在 loader exec 前必须把 outq[0]/outq[1] 置 NULL，
+否则 uhid_char_release 会对回收的 2 KB 槽再 kfree 一次，约一秒后 panic。
+
+profile 格式（EK-W1 format=1，105 键）
+------------------------------------
+release        必须逐字等于本机 uname -r（载荷 strcmp）
+sym_*          链接期内核符号地址
+*_off / *_size  BTF 解析出的结构偏移与尺寸
+cred_site_low21 / cred_req / cred_bytes   分配调用点与 slab 几何
+cap_* / ts_off_* / rq_off_*               capability 与 task 布局
+
+内置 profile-6.6.json 只是格式样例（6.6.118-android15-8-g554929766a0d），
+**不是本机 profile**；把它用在本机上等于用错偏移写 cred，会 panic。
+本机需要的那份必须由 17.3.6.11 的 boot.img 现场生成。
+
+ko-syms 格式
+------------
+  # format: 1
+  # kernel_release: <uname -r>
+  # symbol_count: 223
+  <name> <link-time VA>
+用于把管理器提取的 kernelsu.ko 未定义符号按当次 boot 的 slide 修补。
+内置的 6.1.157 表同样只是格式样例。
+
+许可证
+------
+全仓 GPL-2.0；ek-w1-uid0-6.6 衍生自
+woshigenm/CVE-2026-99491-FANXIAOCHAO（GPL-2.0-only）。
+完整文本见内置 GPL-2.0.txt 与 NOTICE.txt。
