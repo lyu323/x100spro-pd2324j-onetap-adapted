@@ -42,44 +42,65 @@ cd /data/local/tmp/extract-kit && exec ./ek-w1-uid0-6.6 \
 `profile-6.6.json` 与 `ko-syms-6.1.157…txt` 只是格式样例，**不是本机 profile**。
 完整许可文本见 `app/assets/GPL-2.0.txt` 与 `app/assets/NOTICE.txt`；本仓库 LICENSE 为 GPL-2.0。
 
-## 为什么「一键」还差一次标定
+## v3.1：修复截图里的报错 + 设备端完整标定器
 
-上游 `WacomBuiltin.kt` 内置 profile 表只有 8 个精确 build（6.1.128-g52c266270871、
-6.1.157-g19a495a97bff 等），**没有本机的 `6.1.172-android14-11-maybe-dirty`**。
-上游原话：*「Only put values here that came out of a real image for that exact release:
-a guessed profile writes cred / input_dev with the wrong offsets and panics the phone.」*
+用户实机截图里「一键获取临时 root」显示：
+`[shizuku] exec 失败：java.lang.IllegalAccessException: Class
+com.x100spro.onetap.Shell cannot access private static method
+rikka.shizuku.Shizuku.newProcess(...)`，环境指纹被误判成「与固件不符」而中止。
 
-官方 OTA 全量包（`PD2324_A_17.3.6.11.W10.V000L1`，10092 MB）在构建环境里一律
-`403 policy_default_denied` 且空间不足，所以**本机镜像必须由用户在手机上下载**。
+根因：Shizuku API 的 `newProcess` 是 **private static**，v3 用反射直接 invoke，
+没 `setAccessible(true)`。已修：按参数签名定位并 `setAccessible(true)`、
+`Class.forName` 不提前初始化、用 `ShizukuRemoteProcess.waitForTimeout` 做超时、
+新增「授权 Shizuku」按钮与自动权限申请、区分「读数命令未执行」与「读数不匹配」、
+日志回调切回主线程、`largeHeap` 支持几十 MB 镜像。
 
-因此本 APK 的门禁是 fail-closed：
+同时把上游 `WacomCalib.kt` / `KallsymsFinder.kt` / `Btf.kt` 移植成 Java 装进 APK：
+
+  · kallsyms 三路布局自动识别 → 名字→链接期绝对地址 + relative_base
+  · 镜像内嵌 .BTF 或 `/sys/kernel/btf/vmlinux` → 结构体尺寸/成员偏移
+  · 镜像里 `cap_last_cap` 变量算 cap 位图；`prepare_creds` 第一条
+    `BL -> kmem_cache_alloc*` 反汇编推 `cred_site_low21`
+  · 回填 105 键 profile + 223 项 ko-syms 表 + 来源声明 `.meta`
+  · 落盘前跑与载荷侧 `profile_validate` 等价的硬条件预检
+
+只填能从本机镜像确定性推导的值，推不出来保留模板值并写 note（不猜），
+预检不过就不落盘、不放行 —— 满足上游「a guessed profile panics the phone」的警告。
+
+## 为什么「一键」仍需要一次本机镜像
+
+上游 `WacomBuiltin.kt` 内置 profile 表只有 8 个精确 build，
+**没有本机的 `6.1.172-android14-11-maybe-dirty`**。官方 OTA 全量包
+（10092 MB）在构建环境里一律 `403 policy_default_denied` 且空间不足，
+所以**本机镜像必须由用户在手机上下载**；但标定本身现在在 APK 内完成，不用发我。
+
+门禁仍是 fail-closed：
 
 ```
-环境指纹 → Shizuku → KSU 管理器 → 本机 profile（release 逐字一致 / 32 个必需键 / 来源声明）
-→ 载荷 SHA 自检 → 部署 → 执行 → su -c id 验证
+环境指纹 → Shizuku → KSU 管理器 → 本机 profile（release 逐字一致 / 32 必需键 /
+载荷侧硬条件 / 标定来源声明）→ 载荷 SHA 自检 → 部署 → 执行 → su -c id 验证
 ```
 
 任何一步不过就不推送、不执行载荷，不写内核、不会 panic。
 
-## 完整闭环（三步）
+## 完整闭环（手机端全自动，不用发我、不用 PC）
 
-1. 在手机上下载与本机固件逐字对应的官方 OTA 全量包，点「导入 OTA 全量包」——
-   App 用 seek 只读 Zip64 中央目录与 `payload.bin` 的 CrAU/protobuf manifest，
-   只把 boot 分区解出成几十 MB，并做 `ANDROID!` 头 / gzip-lz4 解压 /
-   `linux_banner` / `IKCFG` / kallsyms 解析
-2. 把这份 `boot.img` 发我，或交给月虹 UHIDRoot 的「解析偏移」、Help Root 的
-   「OTA 配置提取 / 申请适配」、ExtractKit 的标定页，生成 105 键 profile
-   （键名清单可点「导出标定请求」，也可看 `app/assets/payload/wacom/profile-6.6.json`）
-3. 点「导入标定 profile」导入 → 门禁放行 → 点「一键获取临时 root」
+1. 在手机上下载与本机固件逐字对应的官方 OTA 全量包
+2. 点「导入 OTA 全量包」—— 自动完成 Zip64/payload.bin 只读提取 boot、
+   `ANDROID!`/gzip-lz4/linux_banner/IKCFG 解析，并**接着跑完整标定**
+   （也可点「一键标定」直接选 boot.img / kernel Image / OTA zip）
+3. 标定通过 → 105 键 profile + ko-syms + .meta 落盘 → 门禁放行 →
+   点「一键获取临时 root」：自动推送载荷/profile/ko-syms、执行
+   `--mode=real_cred --ksu --profile … --ksu-manager …`、读运行日志、
+   `su -c id` 验证
 
-第 3 步之后是真一键：自动推送载荷与 profile、执行
-`--mode=real_cred --ksu --profile … --ksu-manager …`、读运行日志、`su -c id` 验证，
-全部在手机端完成，不用 PC、不用重编。
+`app/assets/payload/wacom/profile-6.6.json` 是键序/引号模板（105 键清单），
+「导出标定请求」可导出含全部键名的 JSON。
 
 ## 工程结构与构建
 
 ```
-app/src/com/x100spro/onetap/   Java 源码（7 个类）
+app/src/com/x100spro/onetap/   Java 源码（11 个类）
   MainActivity.java  UI 与交互
   OneTap.java        一键链编排、profile 门禁、载荷自检、标定请求
   Shell.java         Shizuku.newProcess → uid 2000 shell 域
@@ -87,9 +108,13 @@ app/src/com/x100spro/onetap/   Java 源码（7 个类）
   BootImage.java     ANDROID! 头 / gzip-lz4 / linux_banner / IKCFG
   Kallsyms.java      token 表定位与符号名还原
   MiniJson.java      无依赖 JSON 解析
+  Btf.java           最小 BTF 解析器（结构尺寸/成员偏移）
+  KallsymsFinder.java 三路布局的 kallsyms 地址还原
+  WacomCalib.java    105 键 profile 生成 + 载荷侧硬条件预检
+  Calibrator.java    设备端完整标定编排（profile/ko-syms/meta）
 app/assets/          载荷、脚本、许可与说明
 app/build_apk.py     ecj → D8(含 Shizuku API) → aapt2 → v2 签名 → 全量校验
-app/test/            冒烟测试
+app/test/            冒烟与端到端测试（含合成内核镜像生成器）
 dist/                成品 APK
 docs/调研记录.md      本轮跨平台检索与结论
 ```
@@ -99,15 +124,18 @@ docs/调研记录.md      本轮跨平台检索与结论
 
 ## 校验
 
-- APK：605,585 字节，SHA-256 `7c7a10a33b578160a60baca9404a25692b65bf5da32dd079b0215dc2368d7f5e`，
+- APK：648,466 字节，SHA-256 `e9ec4f1c85dd14f6a472c657b890307120271ae12bba0f7270aacd4524199b63`，
   v2 签名，证书 SHA-256 前缀 `6664ec9043ec29b2c1548cae`
 - 包名 `com.x100spro.onetap`，versionCode 3000，minSdk 24 / targetSdk 34
-- DEX 110,604 字节：7 个自有类 + 打包 Shizuku API / AIDL 类
+- DEX 153,460 字节：11 个自有类（含 Btf/KallsymsFinder/WacomCalib/Calibrator）+ Shizuku API
 - 构建期：zip 完整性、v2 签名块、**全部 assets 逐字节一致**、STORED 4 字节对齐、
   AXML 包名/label/versionCode/launcher
-- 冒烟：三条载荷 SHA 与上游 pin 一致；内置 105 键样例 release 与本机不同 → 门禁拒绝；
-  三种 OTA 包（stored / deflate / 直接 boot.img）全部提取并解析出正确 release、
-  4K 页大小与 kallsyms 关键符号；标定请求含 105 键 schema
+- 冒烟：三条载荷 SHA 与上游 pin 一致；`private newProcess` 已 `setAccessible(true)`；
+  `validate()` 对上游 105 键模板零误报；空镜像 build fail-closed；BTF 结构偏移解析正确；
+  三种 OTA 包全部提取并解析出正确 release/4K 页大小/kallsyms 符号
+- 端到端：合成内核镜像（32768 符号 + 内嵌 BTF）→ KallsymsFinder 还原地址逐位正确 →
+  WacomCalib 回填 sym_*/cap_*/cred_site_low21 → 产出 105 键 profile，
+  载荷侧硬条件 **0 问题**
 
 ## 风险与边界
 

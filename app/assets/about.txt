@@ -1,6 +1,27 @@
 X100s Pro 一键临时 Root 适配版 v3
 ==================================
 
+零、v3.1 本轮修复了什么（截图里的报错）
+--------------------------------------
+截图里「一键获取临时 root」显示：
+  [✗] 环境指纹  exit=-1
+  [shizuku] exec 失败：java.lang.IllegalAccessException: Class
+  com.x100spro.onetap.Shell cannot access private static method
+  rikka.shizuku.Shizuku.newProcess(...)
+
+根因：Shizuku API 的 `newProcess(String[], String[], String)` 是 private static，
+v3 用反射直接 invoke，没 setAccessible(true)，导致读数命令根本没执行，
+环境指纹被误判成「与固件不符」，一键在第 1 步 fail-closed 中止。
+
+修复：
+  · 定位方法后 setAccessible(true)，并按参数签名兼容不同 API 代际
+  · Class.forName 用不初始化方式，避免提前触发 Shizuku 静态初始化
+  · 用 ShizukuRemoteProcess 的 waitForTimeout 做超时（它继承 java.lang.Process）
+  · 新增「授权 Shizuku」按钮与预检里的自动权限申请
+  · 环境指纹区分「读数命令没跑起来」与「读数确实不匹配」，不再误报
+  · 后台日志回调切回主线程更新 UI
+  · Manifest 加 largeHeap，支持几十 MB 的 boot 镜像内存解析
+
 一、从 GitHub 拉到了什么（本轮新发现）
 --------------------------------------
 前几轮一直说「必须离线重编译 wacom」，那是因为用的是 YOUIMARK 的
@@ -43,23 +64,34 @@ and panics the phone.」
 
 所以本 APK 的门禁是 fail-closed：
   环境指纹 → Shizuku → KSU 管理器 → 本机 profile（release 逐字一致 +
-  必需键齐全 + 来源声明）→ 载荷 SHA 自检 → 部署 → 执行 → `su -c id` 验证
+  必需键齐全 + 载荷侧硬条件 + 标定来源声明）→ 载荷 SHA 自检 → 部署 →
+  执行 → `su -c id` 验证
 任何一步不过就不推送、不执行载荷，不会写内核、不会 panic。
 
-三、完整闭环（三步）
--------------------
-  1. 在手机上下载与本机固件逐字对应的官方 OTA 全量包（10092 MB），
-     点「导入 OTA 全量包」—— App 用 seek 只读 Zip64 中央目录与
-     payload.bin 的 CrAU/protobuf manifest，只把 boot 分区解出成几十 MB，
-     并做 ANDROID! 头 / gzip-lz4 解压 / linux_banner / IKCFG / kallsyms 解析
-  2. 把这份 boot.img 发我，或交给月虹 UHIDRoot 的「解析偏移」、
-     Help Root 的「OTA 配置提取 / 申请适配」、ExtractKit 的标定页，
-     生成 105 键 profile（键名清单可点「导出标定请求」拿到）
-  3. 点「导入标定 profile」导入 → 门禁放行 → 点「一键获取临时 root」
+三、v3.1 完整闭环（手机端全自动，不用发我、不用 PC）
+----------------------------------------------------
+本轮把 ExtractKit 的 WacomCalib / KallsymsFinder / Btf 三套标定逻辑移植成 Java，
+装进 APK。点「一键标定」选 boot.img / kernel Image / OTA zip，或点
+「导入 OTA 全量包」后自动接着标定，App 会：
 
-第 3 步之后就是真一键：自动推送载荷与 profile、执行
-`--mode=real_cred --ksu --profile … --ksu-manager …`、
-读运行日志、`su -c id` 验证，全部在手机端完成，不用 PC、不用重编。
+  1. Zip64 中央目录 + payload.bin 的 CrAU/protobuf manifest 只读提取 boot 分区
+  2. ANDROID! 头 / gzip-lz4 解压 / linux_banner 取 release / IKCFG 取页大小
+  3. kallsyms 还原（6.4+ 新布局 / 6.1 旧布局 / 绝对地址表三路自动识别）
+     → 得到每个符号的链接期绝对地址与 relative_base
+  4. 镜像内嵌 .BTF（或 /sys/kernel/btf/vmlinux）解析结构体尺寸与成员偏移
+  5. 从镜像读出 cap_last_cap 变量算 cap 位图；从 prepare_creds 里第一条
+     BL -> kmem_cache_alloc* 反汇编推 cred_site_low21
+  6. 回填 105 键 profile + 223 项 ko-syms 表 + 来源声明 .meta
+  7. 跑一遍与载荷侧 profile_validate 等价的硬条件预检，全部通过才落盘
+  8. 一键门禁放行 → 推送载荷/profile/ko-syms → `--mode=real_cred --ksu`
+     → 读运行日志 → `su -c id` 验证
+
+只填能从本机镜像确定性推导的值，推不出来的保留模板值并写 note（不猜），
+预检不过就不落盘、不放行。这正好满足上游「a guessed profile panics the phone」
+的警告，也不需要按 build 重编译任何载荷。
+
+首次使用：在手机上下载与固件逐字对应的官方 OTA 全量包（10092 MB），
+点「导入 OTA 全量包」即可一路跑到第 8 步；也可点「授权 Shizuku」先申请权限。
 
 四、风险与边界（务必读完）
 --------------------------

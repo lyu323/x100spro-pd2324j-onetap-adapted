@@ -23,7 +23,7 @@ import java.util.List;
 /** X100s Pro 一键临时 Root 适配版：数据驱动 99491 载荷 + Shizuku 编排 + fail-closed profile 门禁。 */
 public class MainActivity extends Activity {
 
-    private static final int REQ_OTA = 4001, REQ_PROFILE = 4002;
+    private static final int REQ_OTA = 4001, REQ_PROFILE = 4002, REQ_CALIB = 4003;
     private static final int BG = 0xFF0B1220, CARD = 0xFF162234, FG = 0xFFDCE9F5,
             DIM = 0xFF8CA3B8, ACC = 0xFF4FC3F7;
 
@@ -65,20 +65,22 @@ public class MainActivity extends Activity {
         main.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { oneTap(); } });
         root.addView(main, mlp);
 
-        root.addView(row(new String[]{"环境预检", "导入 OTA 全量包", "导入标定 profile"},
+        root.addView(row(new String[]{"环境预检", "授权 Shizuku", "一键标定", "导入 OTA 全量包"},
                 new View.OnClickListener() {
                     public void onClick(View v) {
                         String t = ((Button) v).getText().toString();
                         if (t.equals("环境预检")) preflight();
-                        else if (t.equals("导入 OTA 全量包")) pick(REQ_OTA);
-                        else pick(REQ_PROFILE);
+                        else if (t.equals("授权 Shizuku")) grantShizuku();
+                        else if (t.equals("一键标定")) pick(REQ_CALIB);
+                        else pick(REQ_OTA);
                     }
                 }));
-        root.addView(row(new String[]{"导出标定请求", "载荷信息", "说明"},
+        root.addView(row(new String[]{"导入标定 profile", "导出标定请求", "载荷信息", "说明"},
                 new View.OnClickListener() {
                     public void onClick(View v) {
                         String t = ((Button) v).getText().toString();
-                        if (t.equals("导出标定请求")) exportRequest();
+                        if (t.equals("导入标定 profile")) pick(REQ_PROFILE);
+                        else if (t.equals("导出标定请求")) exportRequest();
                         else if (t.equals("载荷信息")) showAsset("payload_info.txt");
                         else showAsset("about.txt");
                     }
@@ -101,10 +103,12 @@ public class MainActivity extends Activity {
         line("=== X100s Pro 一键临时 Root 适配版 v3 ===\n");
         line("载荷来源：GitHub Subtle-profound/ExtractKit-99491（GPL-2.0）\n");
         line("链：CVE-2026-99491 wacom/uhid UAF → real_cred → ksud late-load → 临时 su\n\n");
-        line("首次使用请在手机上下载与 " + OneTap.FIRMWARE + " 逐字对应的官方 OTA 全量包，\n");
-        line("点「导入 OTA 全量包」解出 boot.img；105 键 profile 必须来自该镜像的现场标定。\n");
-        line("没有本机 profile 时「一键」会拒绝执行（fail-closed），不会写内核。\n\n");
-        line("点「环境预检」查看当前状态。\n");
+        line("v3.1：修复 Shizuku 私有 newProcess 反射，新增设备端完整标定器\n");
+        line("（kallsyms 地址 + BTF 偏移 + cap_last_cap + prepare_creds BL 调用点 → 105 键）。\n\n");
+        line("首次使用：在手机上下载与 " + OneTap.FIRMWARE + " 逐字对应的官方 OTA 全量包，\n");
+        line("点「导入 OTA 全量包」→ 自动解出 boot.img 并完成标定；也可点「一键标定」直接选文件。\n");
+        line("标定成功且通过载荷侧硬条件后，一键门禁放行；否则拒绝执行（fail-closed）。\n\n");
+        line("点「环境预检」查看当前状态，点「授权 Shizuku」申请权限。\n");
         setStatus("就绪 · 点「环境预检」确认 Shizuku / 管理器 / profile 状态");
     }
 
@@ -148,7 +152,13 @@ public class MainActivity extends Activity {
     }
 
     private OneTap.Log logger() {
-        return new OneTap.Log() { public void line(String s) { MainActivity.this.line(s + "\n"); } };
+        return new OneTap.Log() {
+            public void line(final String s) {
+                runOnUiThread(new Runnable() {
+                    public void run() { MainActivity.this.line(s + "\n"); }
+                });
+            }
+        };
     }
 
     private String asset(String n) throws Exception {
@@ -173,6 +183,7 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 final String sz = Shell.state();
+                final String grant = Shell.requestPermission();
                 final String[] e = Shell.exec("uname -r; getprop ro.product.model; " +
                         "getprop ro.build.version.incremental; getprop ro.product.device; " +
                         "getenforce; id; cat /proc/sys/kernel/random/boot_id", 30);
@@ -182,8 +193,11 @@ public class MainActivity extends Activity {
                     public void run() {
                         line("\n=== 环境预检 ===\n");
                         line("Shizuku  " + sz + "\n");
+                        line("权限     " + grant + "\n");
                         line("管理器   " + (mgr.isEmpty() ? "无（需安装 KSU 同族）" : mgr) + "\n");
-                        line("本机读数\n" + e[1].trim() + "\n");
+                        line("本机读数  exit=" + e[0] + "\n" + e[1].trim() + "\n");
+                        if (!"0".equals(e[0]))
+                            line("提示     读数命令未能执行，请先启动 Shizuku 并授权本应用\n");
                         line("目标     " + OneTap.FIRMWARE + " / " + OneTap.RELEASE + "\n");
                         line("profile  " + (pe.isEmpty() ? "✔ 已标定并通过校验" : "✘ " + pe) + "\n");
                         boolean ready = sz.startsWith("binder=true") && !mgr.isEmpty() && pe.isEmpty()
@@ -239,6 +253,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         if (req == REQ_PROFILE) { importProfile(data.getData()); return; }
+        if (req == REQ_CALIB) { handleCalib(data.getData()); return; }
         if (req == REQ_OTA) handleOta(data.getData());
     }
 
@@ -271,6 +286,11 @@ public class MainActivity extends Activity {
                     }
                     File f = OneTap.localProfile(MainActivity.this);
                     OneTap.write(f, b);
+                    File meta = new File(OneTap.profileDir(MainActivity.this), OneTap.profileStem() + ".meta");
+                    OneTap.write(meta, ("# imported profile declared by user\n" +
+                            "release=" + OneTap.RELEASE + "\n" +
+                            "source=imported (declared as calibrated from local boot.img/OTA)\n" +
+                            "import_sha256=" + OneTap.sha(b) + "\n").getBytes("UTF-8"));
                     String recheck = OneTap.checkProfile(MainActivity.this);
                     msg = "✔ 已导入 " + f.getAbsolutePath() + " (" + b.length + " B, sha256=" +
                             OneTap.sha(b).substring(0, 16) + "…)\n  门禁复核：" +
@@ -310,32 +330,91 @@ public class MainActivity extends Activity {
                         out.append("\n✔ ").append(r.outputNote).append("\n  输出：")
                                 .append(r.output.getAbsolutePath()).append(" (").append(r.outputSize).append(" 字节)\n");
                         if (r.output.getName().endsWith(".img")) {
-                            byte[] d = OneTap.readAll(r.output);
-                            BootImage.Result br = BootImage.parse(d);
+                            BootImage.Result br = BootImage.parse(OneTap.readAll(r.output));
                             out.append("\n").append(br.summary()).append("\n");
-                            if (br.valid) {
-                                Kallsyms.Result k = Kallsyms.scan(br.kernel);
-                                out.append("\n").append(Kallsyms.summary(k)).append("\n");
-                                out.append("\n与本机 uname -r 逐字比对：")
-                                        .append(br.release.equals(OneTap.RELEASE) ? "一致 ✔" :
-                                                "不一致 ✘（镜像=" + br.release + "）").append("\n");
-                            }
-                        }
-                        out.append("\n下一步：这份 boot.img 就是生成 105 键 profile 的唯一权威输入。\n")
-                                .append("把它发我（或月虹 UHIDRoot / Help Root 申请适配 / ExtractKit 标定页），\n")
-                                .append("拿回 profile JSON 后用「导入标定 profile」导入，一键门禁才会放行。\n");
+                            out.append("\n与本机 uname -r 逐字比对：")
+                                    .append(br.release.equals(OneTap.RELEASE) ? "一致 ✔" :
+                                            "不一致 ✘（镜像=" + br.release + "）").append("\n");
+                            out.append(calibrateNow(OneTap.readAll(r.output), lg));
+                        } else out.append("\n提取产物为 ").append(r.output.getName())
+                                .append("（需先解出 .img 才能标定）\n");
                     } else out.append("\n提取失败：").append(r.error).append("\n");
                 } catch (Exception e) { out.append("\n解析异常：").append(e).append("\n"); }
                 final String s = out.toString();
                 runOnUiThread(new Runnable() {
                     public void run() {
                         line(s);
-                        setStatus("OTA 解析完成 · 产出 boot 分区待标定");
+                        setStatus("OTA 处理完成 · 查看标定结果");
                         busy = false;
                     }
                 });
             }
         }).start();
+    }
+
+    private void grantShizuku() {
+        if (busy) return;
+        final String s = Shell.requestPermission();
+        line("\n=== 授权 Shizuku ===\n" + s + "\n" + Shell.state() + "\n");
+        setStatus(s);
+    }
+
+    /** 选一个 boot.img / kernel Image / OTA zip，直接完成设备端标定。 */
+    private void handleCalib(final Uri uri) {
+        if (busy) return;
+        busy = true;
+        setStatus("一键标定中…");
+        line("\n=== 一键标定 ===\nuri=" + uri + "\n");
+        final OneTap.Log lg = logger();
+        new Thread(new Runnable() {
+            public void run() {
+                final StringBuilder out = new StringBuilder();
+                try {
+                    String name = uri.getLastPathSegment() == null ? "" : uri.getLastPathSegment();
+                    byte[] input;
+                    if (name.toLowerCase().endsWith(".zip")) {
+                        File dir = getExternalFilesDir(null);
+                        android.content.res.AssetFileDescriptor afd =
+                                getContentResolver().openAssetFileDescriptor(uri, "r");
+                        java.io.FileInputStream fis = afd.createInputStream();
+                        OtaPackage.Result r;
+                        try { r = OtaPackage.process(fis.getChannel(), afd.getLength(), dir); }
+                        finally { fis.close(); afd.close(); }
+                        if (!r.ok) throw new Exception("OTA 提取失败：" + r.error);
+                        out.append("已从 OTA 解出 ").append(r.output.getName()).append("\n");
+                        input = OneTap.readAll(r.output);
+                    } else input = readUri(uri, 160 << 20);
+                    out.append(calibrateNow(input, lg));
+                } catch (Exception e) { out.append("\n标定入口异常：").append(e).append("\n"); }
+                final String s = out.toString();
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        line(s);
+                        setStatus(s.contains("✔ 本机标定完成") ? "标定完成 · 可一键执行" : "标定未完成 · 见日志");
+                        busy = false;
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 后台线程调用：完整标定 + 生成 profile/ko-syms/meta，并给出报告文本。 */
+    private String calibrateNow(byte[] input, OneTap.Log lg) {
+        Calibrator.Result r = Calibrator.run(this, input, OneTap.RELEASE, lg);
+        StringBuilder b = new StringBuilder();
+        b.append("\n=== 设备端完整标定 ===\n").append(r.report).append("\n");
+        if (!r.notes.isEmpty()) {
+            b.append("标定备注（").append(r.notes.size()).append(" 条）：\n");
+            int n = 0;
+            for (String s : r.notes) { if (n++ < 25) b.append("  · ").append(s).append('\n'); }
+        }
+        if (r.ok) {
+            b.append("\n门禁复核：").append(OneTap.checkProfile(this).isEmpty() ?
+                    "通过 ✔ → 现在可点「一键获取临时 root」" : "✘ " + OneTap.checkProfile(this));
+            b.append("\n注意：这是首次在本固件上运行内核竞态载荷，uid=0 与不 panic 由真机决定；\n")
+                    .append("失败请普通重启，不要同一 boot 重跑。\n");
+        } else b.append("\n标定未通过：").append(r.error).append("\n");
+        return b.toString();
     }
 
     private byte[] readUri(Uri u, int max) throws Exception {

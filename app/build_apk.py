@@ -52,9 +52,12 @@ def compile_dex():
     for k in (b'Lcom/x100spro/onetap/MainActivity;', b'Lcom/x100spro/onetap/OneTap;',
               b'Lcom/x100spro/onetap/Shell;', b'Lcom/x100spro/onetap/OtaPackage;',
               b'Lcom/x100spro/onetap/BootImage;', b'Lcom/x100spro/onetap/Kallsyms;',
-              b'Lcom/x100spro/onetap/MiniJson;', b'Lrikka/shizuku/Shizuku;'):
+              b'Lcom/x100spro/onetap/MiniJson;', b'Lcom/x100spro/onetap/Btf;',
+              b'Lcom/x100spro/onetap/KallsymsFinder;',
+              b'Lcom/x100spro/onetap/WacomCalib;', b'Lcom/x100spro/onetap/Calibrator;',
+              b'Lrikka/shizuku/Shizuku;'):
         assert k in dex, k
-    print('dex:', len(dex), 'bytes, 7 own classes + Shizuku API  ✔')
+    print('dex:', len(dex), 'bytes, 11 own classes + Shizuku API  ✔')
     return dex
 
 

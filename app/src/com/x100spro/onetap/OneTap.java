@@ -63,6 +63,14 @@ class OneTap {
 
     interface Log { void line(String s); }
 
+    static String assetString(Context c, String name) throws Exception {
+        return new String(asset(c, name), "UTF-8");
+    }
+
+    static String profileStem() {
+        return RELEASE.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
     static String sha(byte[] b) {
         try {
             MessageDigest d = MessageDigest.getInstance("SHA-256");
@@ -102,23 +110,37 @@ class OneTap {
         return new File(profileDir(c), RELEASE.replaceAll("[^A-Za-z0-9._-]", "_") + ".json");
     }
 
-    /** 严格校验本机 profile：逐字 release + 必需键 + 明确标记来自本机镜像标定。 */
+    /** 严格门禁：逐字 release + 必需键 + 载荷侧硬条件 + 标定来源声明。 */
     static String checkProfile(Context c) {
         File f = localProfile(c);
-        if (!f.isFile()) return "缺少本机 profile：需要用与 " + FIRMWARE +
-                " 逐字对应的官方 OTA/boot.img 在设备端标定生成 105 键 JSON";
+        if (!f.isFile()) return "缺少本机 profile：导入官方 OTA 全量包后点「一键标定」，或导入标定好的 105 键 JSON";
         try {
             byte[] b = readAll(f);
-            Map<String, Object> m = MiniJson.map(MiniJson.parse(new String(b, "UTF-8")));
+            String json = new String(b, "UTF-8");
+            Map<String, Object> m = MiniJson.map(MiniJson.parse(json));
             String rel = MiniJson.str(m.get("release"));
             if (!RELEASE.equals(rel)) return "profile 的 release 与本机不一致：profile=" + rel + " 本机=" + RELEASE;
-            String src = MiniJson.str(m.get("source"));
-            if (!src.contains("boot.img") && !src.contains("OTA"))
-                return "profile 未声明来自本机 boot.img/OTA 标定（source 字段），拒绝执行";
             StringBuilder miss = new StringBuilder();
             for (String k : REQUIRED_KEYS) if (!m.containsKey(k)) miss.append(k).append(' ');
             if (miss.length() > 0) return "profile 缺必需键：" + miss;
             if (!"1".equals(MiniJson.str(m.get("format")))) return "profile format 不是 1";
+            List<String> probs = WacomCalib.validate(json);
+            if (!probs.isEmpty()) {
+                StringBuilder x = new StringBuilder("载荷侧硬条件未通过（" + probs.size() + " 项）：");
+                for (int i = 0; i < Math.min(5, probs.size()); i++) x.append(' ').append(probs.get(i));
+                return x.toString();
+            }
+            // 来源声明：自动标定的 .meta，或用户导入时写的声明
+            File meta = new File(profileDir(c), profileStem() + ".meta");
+            boolean declared = false;
+            if (meta.isFile()) {
+                String s = new String(readAll(meta), "UTF-8");
+                declared = s.contains("source=") &&
+                        (s.contains("boot.img") || s.contains("OTA") || s.contains("imported"));
+            }
+            String src = MiniJson.str(m.get("source"));
+            if (src.contains("boot.img") || src.contains("OTA")) declared = true;
+            if (!declared) return "profile 没有本机镜像标定来源声明（.meta / source 字段），拒绝执行";
             return "";
         } catch (Exception e) { return "profile 解析失败：" + e; }
     }
@@ -153,6 +175,17 @@ class OneTap {
         } catch (Exception e) { log.line("推送失败 " + asset + ": " + e); return false; }
     }
 
+    static boolean pushBytes(byte[] b, String remote, Log log) {
+        try {
+            Process p = Shell.open("cat > " + remote);
+            if (p == null) return false;
+            OutputStream os = p.getOutputStream();
+            os.write(b); os.flush(); os.close();
+            try { p.waitFor(); } catch (InterruptedException ignored) { }
+            return true;
+        } catch (Exception e) { log.line("推送失败 " + remote + ": " + e); return false; }
+    }
+
     /** 完整一键链；返回逐步结果。 */
     static java.util.List<Step> run(Context c, String mgr, Log log) {
         java.util.List<Step> steps = new java.util.ArrayList<Step>();
@@ -160,9 +193,12 @@ class OneTap {
         String[] e = Shell.exec("uname -r; getprop ro.product.model; getprop ro.build.version.incremental; " +
                 "getprop ro.product.device; getenforce; id; cat /proc/sys/kernel/random/boot_id", 30);
         String env = e[1].trim();
-        boolean envOk = env.contains(RELEASE) && env.contains(MODEL) && env.contains(INCREMENTAL);
-        steps.add(new Step("环境指纹", envOk, "exit=" + e[0] + "\n" + env +
-                (envOk ? "" : "\n✘ 与 " + FIRMWARE + " 不符，拒绝执行")));
+        boolean cmdOk = "0".equals(e[0]) && !env.contains("[shizuku]");
+        boolean envOk = cmdOk && env.contains(RELEASE) && env.contains(MODEL) && env.contains(INCREMENTAL);
+        String hint = envOk ? "" : (!cmdOk ?
+                "\n✘ 读数命令未执行：请先启动 Shizuku 并授权本应用（点「授权 Shizuku」）" :
+                "\n✘ 与 " + FIRMWARE + " 不符，拒绝执行");
+        steps.add(new Step("环境指纹", envOk, "exit=" + e[0] + "\n" + env + hint));
         if (!envOk) return steps;
 
         // 2 Shizuku
@@ -213,14 +249,12 @@ class OneTap {
         dep &= push(c, "stage/ksu_stage.sh", WORK + "/ksu_stage.sh", log);
         try {
             byte[] pb = readAll(localProfile(c));
-            File tmp = new File(profileDir(c), "upload.profile");
-            write(tmp, pb);
-            Process p = Shell.open("cat > " + PROFILE_REMOTE);
-            if (p == null) dep = false;
-            else {
-                OutputStream os = p.getOutputStream(); os.write(pb); os.flush(); os.close();
-                try { p.waitFor(); } catch (InterruptedException ignored) { }
-            }
+            pushBytes(pb, PROFILE_REMOTE, log);
+            File ks = new File(profileDir(c), "ko-syms-" + profileStem() + ".txt");
+            if (ks.isFile()) {
+                pushBytes(readAll(ks), WORK + "/ko-syms-" + RELEASE + ".txt", log);
+                log.line("ko-syms 已推送：" + WORK + "/ko-syms-" + RELEASE + ".txt");
+            } else log.line("注意：本机 ko-syms 表缺失，--ksu 可能退回纯 uid-0 shell");
         } catch (Exception ex) { dep = false; log.line("profile 推送失败：" + ex); }
         String[] perm = Shell.exec("chmod 755 " + WORK + "/" + BIN + " " + WORK + "/ek-calib " +
                 WORK + "/ek-core-uid0-6.1; ls -l " + WORK, 30);

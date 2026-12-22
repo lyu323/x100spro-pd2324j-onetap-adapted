@@ -37,6 +37,8 @@ cap_* / ts_off_* / rq_off_*               capability 与 task 布局
 
 内置 profile-6.6.json 只是格式样例（6.6.118-android15-8-g554929766a0d），
 **不是本机 profile**；把它用在本机上等于用错偏移写 cred，会 panic。
+v3.1 的「一键标定」把它当键序/引号风格模板，逐键用本机 kallsyms + BTF
++ 镜像常量回填，并在落盘前跑载荷侧硬条件预检。
 本机需要的那份必须由 17.3.6.11 的 boot.img 现场生成。
 
 ko-syms 格式

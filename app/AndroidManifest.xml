@@ -7,6 +7,7 @@
     <application
         android:label="X100s Pro 一键临时Root"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:supportsRtl="true">
 
         <activity
